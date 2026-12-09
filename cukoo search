@@ -1,0 +1,118 @@
+import numpy as np
+import scipy.special
+import matplotlib.pyplot as plt
+
+# ==========================================
+# 1. POWER SYSTEM DATA (3 THERMAL GENERATORS)
+# ==========================================
+# Fuel Cost Function: Cost_i(P_i) = a_i * P_i^2 + b_i * P_i + c_i  ($/hr)
+a = np.array([0.008, 0.009, 0.007])   # Quadratic cost coefficients
+b = np.array([7.0,   6.3,   6.8])     # Linear cost coefficients
+c = np.array([200.0, 180.0, 140.0])   # Fixed cost coefficients
+
+# Generator Operating Limits (MW)
+P_min = np.array([50.0,  40.0,  30.0])
+P_max = np.array([250.0, 200.0, 150.0])
+
+TOTAL_DEMAND = 400.0  # Total city power demand required (MW)
+N_GENS = len(a)
+
+# ==========================================
+# 2. OBJECTIVE FUNCTION (FUEL COST + PENALTY)
+# ==========================================
+def fitness_function(P):
+    """Calculates total fuel cost + heavy penalty if total power != demand."""
+    # Total generation fuel cost ($/hr)
+    fuel_cost = np.sum(a * (P ** 2) + b * P + c)
+    
+    # Power Balance Constraint: Sum(P) must equal TOTAL_DEMAND
+    power_mismatch = abs(np.sum(P) - TOTAL_DEMAND)
+    penalty = 1000.0 * (power_mismatch ** 2)
+    
+    return fuel_cost + penalty
+
+# ==========================================
+# 3. CUCKOO SEARCH OPTIMIZER (CSO)
+# ==========================================
+def levy_flight(dims, beta=1.5):
+    num = scipy.special.gamma(1 + beta) * np.sin(np.pi * beta / 2)
+    den = scipy.special.gamma((1 + beta) / 2) * beta * (2 ** ((beta - 1) / 2))
+    sigma = (num / den) ** (1 / beta)
+    u = np.random.normal(0, sigma, dims)
+    v = np.random.normal(0, 1, dims)
+    return u / (np.abs(v) ** (1 / beta))
+
+def cuckoo_search_eld(n_nests=25, max_gen=150, pa=0.25):
+    # Initialize random generator power outputs within [P_min, P_max]
+    nests = np.random.uniform(P_min, P_max, (n_nests, N_GENS))
+    fitness = np.array([fitness_function(n) for n in nests])
+    
+    best_idx = np.argmin(fitness)
+    best_nest = nests[best_idx].copy()
+    best_cost = fitness[best_idx]
+    cost_history = []
+
+    for gen in range(max_gen):
+        # Step A: Generate new solution via Levy Flight
+        i = np.random.randint(0, n_nests)
+        step = levy_flight(N_GENS)
+        new_nest = nests[i] + 0.05 * step * (nests[i] - best_nest)
+        new_nest = np.clip(new_nest, P_min, P_max)
+        
+        new_fit = fitness_function(new_nest)
+        j = np.random.randint(0, n_nests)
+        if new_fit < fitness[j]:
+            nests[j] = new_nest
+            fitness[j] = new_fit
+
+        # Step B: Abandon fraction (pa) of worst nests
+        for k in range(n_nests):
+            if np.random.rand() < pa:
+                r1, r2 = np.random.randint(0, n_nests, 2)
+                nests[k] += np.random.rand() * (nests[r1] - nests[r2])
+                nests[k] = np.clip(nests[k], P_min, P_max)
+                fitness[k] = fitness_function(nests[k])
+
+        # Step C: Update Global Best
+        curr_best_idx = np.argmin(fitness)
+        if fitness[curr_best_idx] < best_cost:
+            best_cost = fitness[curr_best_idx]
+            best_nest = nests[curr_best_idx].copy()
+            
+        cost_history.append(best_cost)
+
+    return best_nest, best_cost, cost_history
+
+# ==========================================
+# 4. RUN & PLOT RESULTS
+# ==========================================
+opt_P, min_cost, history = cuckoo_search_eld()
+
+print("=== OPTIMAL ECONOMIC LOAD DISPATCH (CUCKOO SEARCH) ===")
+for idx, p_val in enumerate(opt_P):
+    print(f"Generator {idx+1} Output: {p_val:.2f} MW  (Limits: {P_min[idx]}-{P_max[idx]} MW)")
+print(f"Total Power Generated: {np.sum(opt_P):.2f} MW (Target Demand: {TOTAL_DEMAND} MW)")
+print(f"Minimum Total Fuel Cost: ${min_cost:.2f} / hour")
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
+
+# Graph 1: Fuel Cost Reduction Curve
+ax1.plot(history, color='darkorange', linewidth=2.5)
+ax1.set_title("1. Fuel Cost Minimization (Convergence)")
+ax1.set_xlabel("Generation")
+ax1.set_ylabel("Total Cost ($ / hr)")
+ax1.grid(True, linestyle='--', alpha=0.6)
+
+# Graph 2: Optimal Power Shared Across Generators
+gens = ['Gen 1', 'Gen 2', 'Gen 3']
+bars = ax2.bar(gens, opt_P, color=['#1f77b4', '#2ca02c', '#9467bd'], width=0.5)
+ax2.set_title(f"2. Optimal Power Allocation (Total = {TOTAL_DEMAND} MW)")
+ax2.set_ylabel("Power Output (MW)")
+ax2.set_ylim(0, 280)
+for bar in bars:
+    yval = bar.get_height()
+    ax2.text(bar.get_x() + bar.get_width()/2, yval + 5, f"{yval:.1f} MW", ha='center', fontweight='bold')
+ax2.grid(axis='y', linestyle='--', alpha=0.6)
+
+plt.tight_layout()
+plt.show()
