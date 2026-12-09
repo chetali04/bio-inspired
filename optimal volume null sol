@@ -1,0 +1,135 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ==========================================
+# 1. OBJECTIVE FUNCTION: OPTIMAL NULL & VOLUME
+# ==========================================
+N_ELEMENTS = 10                  # Number of antenna elements (dimensions)
+THETA = np.linspace(-90, 90, 361) # Scan angles in degrees (-90° to +90°)
+TARGET_NULL_ANGLE = 30.0         # Interference angle where we want a deep NULL (0 volume)
+MAIN_BEAM_ANGLE = 0.0            # Desired signal direction (0° broadside)
+
+def array_factor(weights, angles_deg):
+    """Calculates radiation pattern power in decibels (dB)."""
+    angles_rad = np.deg2rad(angles_deg)
+    k = np.pi  # Element spacing d = lambda / 2 -> kd = pi
+    n = np.arange(N_ELEMENTS)
+    
+    # Symmetric amplitude weights
+    af = np.zeros_like(angles_rad, dtype=complex)
+    for idx, w in enumerate(weights):
+        af += w * np.exp(1j * k * (idx - (N_ELEMENTS - 1) / 2.0) * np.sin(angles_rad))
+        
+    af_mag = np.abs(af)
+    af_norm = af_mag / (np.max(af_mag) + 1e-12)
+    return 20 * np.log10(af_norm + 1e-12)
+
+def cost_function(weights):
+    """
+    Minimizes total sidelobe power volume AND forces a deep NULL at TARGET_NULL_ANGLE.
+    Lower cost = deeper null + smaller unwanted radiation volume.
+    """
+    pattern_db = array_factor(weights, THETA)
+    
+    # 1. Null depth at interference angle (+30 degrees)
+    null_idx = np.argmin(np.abs(THETA - TARGET_NULL_ANGLE))
+    null_level = pattern_db[null_idx]
+    
+    # 2. Total Sidelobe Volume (average power outside the main beam [-12°, +12°])
+    sidelobe_mask = np.abs(THETA - MAIN_BEAM_ANGLE) > 12.0
+    sidelobe_volume = np.mean(10 ** (pattern_db[sidelobe_mask] / 10.0))
+    
+    # Combined fitness: push null down (more negative dB) & shrink sidelobe volume
+    return null_level + 100.0 * sidelobe_volume
+
+# ==========================================
+# 2. GREY WOLF OPTIMIZER (GWO)
+# ==========================================
+def grey_wolf_optimizer(n_wolves=25, max_iter=80):
+    lb, ub = 0.0, 1.0  # Weight bounds
+    wolves = np.random.uniform(lb, ub, (n_wolves, N_ELEMENTS))
+    
+    # Initialize Alpha, Beta, Delta leaders
+    alpha_pos, beta_pos, delta_pos = np.zeros(N_ELEMENTS), np.zeros(N_ELEMENTS), np.zeros(N_ELEMENTS)
+    alpha_score, beta_score, delta_score = float("inf"), float("inf"), float("inf")
+    
+    convergence = []
+
+    for t in range(max_iter):
+        for i in range(n_wolves):
+            wolves[i] = np.clip(wolves[i], lb, ub)
+            fitness = cost_function(wolves[i])
+            
+            # Update Hierarchy (Alpha, Beta, Delta)
+            if fitness < alpha_score:
+                delta_score, delta_pos = beta_score, beta_pos.copy()
+                beta_score, beta_pos = alpha_score, alpha_pos.copy()
+                alpha_score, alpha_pos = fitness, wolves[i].copy()
+            elif fitness < beta_score:
+                delta_score, delta_pos = beta_score, beta_pos.copy()
+                beta_score, beta_pos = fitness, wolves[i].copy()
+            elif fitness < delta_score:
+                delta_score, delta_pos = fitness, wolves[i].copy()
+                
+        # Linearly decrease 'a' from 2 to 0
+        a = 2.0 - t * (2.0 / max_iter)
+        
+        # Update position of every Omega wolf using Alpha, Beta, Delta
+        for i in range(n_wolves):
+            for j in range(N_ELEMENTS):
+                r1, r2 = np.random.rand(), np.random.rand()
+                A1, C1 = 2 * a * r1 - a, 2 * r2
+                D_alpha = abs(C1 * alpha_pos[j] - wolves[i, j])
+                X1 = alpha_pos[j] - A1 * D_alpha
+                
+                r1, r2 = np.random.rand(), np.random.rand()
+                A2, C2 = 2 * a * r1 - a, 2 * r2
+                D_beta = abs(C2 * beta_pos[j] - wolves[i, j])
+                X2 = beta_pos[j] - A2 * D_beta
+                
+                r1, r2 = np.random.rand(), np.random.rand()
+                A3, C3 = 2 * a * r1 - a, 2 * r2
+                D_delta = abs(C3 * delta_pos[j] - wolves[i, j])
+                X3 = delta_pos[j] - A3 * D_delta
+                
+                wolves[i, j] = (X1 + X2 + X3) / 3.0
+                
+        convergence.append(alpha_score)
+        
+    return alpha_pos, alpha_score, convergence
+
+# ==========================================
+# 3. RUN GWO & PLOT OPTIMAL NULL GRAPH
+# ==========================================
+best_weights, best_cost, conv_curve = grey_wolf_optimizer(n_wolves=25, max_iter=80)
+
+uniform_pattern = array_factor(np.ones(N_ELEMENTS), THETA)
+optimized_pattern = array_factor(best_weights, THETA)
+null_idx = np.argmin(np.abs(THETA - TARGET_NULL_ANGLE))
+
+print(f"Optimal Antenna Weights (Alpha Wolf): {np.round(best_weights, 3)}")
+print(f"Null Depth at {TARGET_NULL_ANGLE}° (Before GWO): {uniform_pattern[null_idx]:.2f} dB")
+print(f"Null Depth at {TARGET_NULL_ANGLE}° (After GWO):  {optimized_pattern[null_idx]:.2f} dB")
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4.5))
+
+# Graph 1: Radiation Pattern showing Deep Null & Reduced Sidelobe Volume
+ax1.plot(THETA, uniform_pattern, 'r--', alpha=0.7, label='Uniform Array (Before GWO)')
+ax1.plot(THETA, optimized_pattern, 'b-', linewidth=2, label='GWO Optimized Pattern')
+ax1.axvline(TARGET_NULL_ANGLE, color='green', linestyle=':', linewidth=2, label=f'Target Null ({TARGET_NULL_ANGLE}°)')
+ax1.set_title("1. Optimal Null Placement & Sidelobe Reduction")
+ax1.set_xlabel("Angle (Degrees)")
+ax1.set_ylabel("Normalized Power (dB)")
+ax1.set_ylim(-80, 5)
+ax1.legend()
+ax1.grid(True, alpha=0.5)
+
+# Graph 2: GWO Convergence Curve
+ax2.plot(conv_curve, color='purple', linewidth=2)
+ax2.set_title("2. GWO Fitness Convergence")
+ax2.set_xlabel("Iteration")
+ax2.set_ylabel("Cost Function Value")
+ax2.grid(True, alpha=0.5)
+
+plt.tight_layout()
+plt.show()
