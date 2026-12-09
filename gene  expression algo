@@ -1,0 +1,92 @@
+import random
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ==========================================
+# 1. LAB DATA: BRIDGE BEAM LOAD vs BENDING
+# ==========================================
+# Load applied on bridge beam (in Tons)
+load_tons = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], dtype=float)
+
+# Real lab measured bending/deflection (in mm) -> follows physics: 0.5*W^2 + 2*W
+real_bending_mm = np.array([2.5, 6.0, 10.5, 16.0, 22.5, 30.0, 38.5, 48.0, 58.5, 70.0])
+
+# Genetic Alphabet (Operators and Inputs)
+OPS = ['+', '-', '*']
+VARS = ['w', '0.5', '2']  # 'w' = weight/load
+HEAD_LEN = 4
+TAIL_LEN = HEAD_LEN + 1
+
+# ==========================================
+# 2. GENE EXPRESSION (DNA -> MATH FORMULA)
+# ==========================================
+def express_gene(gene, w):
+    """Converts linear DNA list into an Expression Tree and calculates bending."""
+    tree = [gene[0]]
+    ptr, idx = 1, 0
+    while idx < len(tree):
+        if tree[idx] in OPS:
+            tree.extend([gene[ptr], gene[ptr + 1]])
+            ptr += 2
+        idx += 1
+
+    vals = [0.0] * len(tree)
+    for i in range(len(tree) - 1, -1, -1):
+        sym = tree[i]
+        if sym == 'w': vals[i] = w
+        elif sym in ['0.5', '2']: vals[i] = float(sym)
+        else:
+            left = 1 + 2 * sum(1 for j in range(i) if tree[j] in OPS)
+            if sym == '+': vals[i] = vals[left] + vals[left + 1]
+            elif sym == '-': vals[i] = vals[left] - vals[left + 1]
+            elif sym == '*': vals[i] = vals[left] * vals[left + 1]
+    return vals[0]
+
+# ==========================================
+# 3. EVOLUTION (SELECTION, CROSSOVER, MUTATION)
+# ==========================================
+def new_dna():
+    return [random.choice(OPS + VARS) for _ in range(HEAD_LEN)] + \
+           [random.choice(VARS) for _ in range(TAIL_LEN)]
+
+def get_fitness(dna):
+    error = sum(abs(real - express_gene(dna, w)) for w, real in zip(load_tons, real_bending_mm))
+    return 1000.0 / (1.0 + error)  # Higher score = closer to real lab results
+
+pop = [new_dna() for _ in range(50)]
+
+for gen in range(60):
+    pop.sort(key=get_fitness, reverse=True)
+    if get_fitness(pop[0]) > 999.9: break  # Stop if exact formula found
+    
+    next_gen = pop[:2]  # Keep top 2 best solutions
+    while len(next_gen) < 50:
+        p1, p2 = random.sample(pop[:20], 2)
+        cut = random.randint(1, len(p1) - 1)
+        child = p1[:cut] + p2[cut:]  # Crossover
+        
+        # Mutate 1 random gene
+        m_idx = random.randint(0, len(child) - 1)
+        child[m_idx] = random.choice(OPS + VARS if m_idx < HEAD_LEN else VARS)
+        next_gen.append(child)
+    pop = next_gen
+
+best_dna = pop[0]
+predicted_bending = [express_gene(best_dna, w) for w in load_tons]
+
+print(f"Evolved Engineering DNA: {best_dna}")
+print(f"Accuracy Fitness Score: {get_fitness(best_dna):.2f} / 1000")
+
+# ==========================================
+# 4. PLOT THE ENGINEERING GRAPH
+# ==========================================
+plt.figure(figsize=(8, 5))
+plt.scatter(load_tons, real_bending_mm, color='blue', s=80, label='Real Lab Test Data (Measured)')
+plt.plot(load_tons, predicted_bending, color='red', linestyle='--', linewidth=2.5, label='GEA Predicted Bending Curve')
+
+plt.title("Bridge Beam Strength Testing: Load vs. Deflection (GEA)")
+plt.xlabel("Applied Bridge Load (Tons)")
+plt.ylabel("Beam Bending / Deflection (mm)")
+plt.legend()
+plt.grid(True, linestyle=':', alpha=0.7)
+plt.show()
