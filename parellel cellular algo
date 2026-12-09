@@ -1,0 +1,130 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ==========================================
+# 1. SIMULATION SETUP (ROAD CELLS & TRAFFIC)
+# ==========================================
+ROAD_LENGTH = 40          # Number of cells per road (Intersection is at cell 20)
+INTERSECTION = 20         # Middle cell where North-South & East-West roads cross
+MAX_SPEED = 3             # Max cells a car can move per second
+SIM_STEPS = 120           # Total simulation seconds
+
+def simulate_traffic(mode="adaptive_parallel"):
+    """
+    Simulates two intersecting roads (NS and EW) using Parallel Cellular Automata.
+    - 'fixed': Standard timer-based traffic light (switches every 20s).
+    - 'adaptive_parallel': Smart cellular logic that switches green light to the road with more waiting cars.
+    """
+    # -1 = empty cell; >= 0 = car present with current speed (0 to MAX_SPEED)
+    ns_road = np.full(ROAD_LENGTH, -1)
+    ew_road = np.full(ROAD_LENGTH, -1)
+    
+    # Place initial random cars on both roads (avoiding the center intersection)
+    np.random.seed(42)
+    for i in range(ROAD_LENGTH):
+        if i != INTERSECTION and np.random.rand() < 0.35:
+            ns_road[i] = np.random.randint(1, MAX_SPEED + 1)
+        if i != INTERSECTION and np.random.rand() < 0.35:
+            ew_road[i] = np.random.randint(1, MAX_SPEED + 1)
+
+    green_ns = True       # True = North-South is GREEN; False = East-West is GREEN
+    timer = 0
+    total_wait_time = 0
+    wait_history = []
+
+    # ==========================================
+    # 2. PARALLEL CELLULAR UPDATE FUNCTION
+    # ==========================================
+    def parallel_step(road, is_green):
+        """Updates ALL cells simultaneously (in parallel) based on neighbor cells."""
+        new_road = np.full(ROAD_LENGTH, -1)
+        step_wait = 0
+        
+        for pos in range(ROAD_LENGTH):
+            speed = road[pos]
+            if speed == -1:
+                continue  # Empty cell
+            
+            # Rule 1: Accelerate up to MAX_SPEED
+            new_speed = min(speed + 1, MAX_SPEED)
+            
+            # Rule 2: Check distance to the next car ahead
+            dist_ahead = 1
+            while dist_ahead <= new_speed:
+                next_cell = (pos + dist_ahead) % ROAD_LENGTH
+                if road[next_cell] != -1:
+                    break
+                dist_ahead += 1
+            new_speed = min(new_speed, dist_ahead - 1)
+            
+            # Rule 3: Red Light Stop Rule (Check if approaching intersection on RED)
+            if not is_green and pos < INTERSECTION:
+                dist_to_light = INTERSECTION - pos - 1
+                new_speed = min(new_speed, dist_to_light)
+                
+            # Count waiting time if car speed drops to 0 (stopped in traffic)
+            if new_speed == 0:
+                step_wait += 1
+                
+            # Move car simultaneously into the new grid state
+            new_pos = (pos + new_speed) % ROAD_LENGTH
+            new_road[new_pos] = new_speed
+            
+        return new_road, step_wait
+
+    # ==========================================
+    # 3. MAIN SIMULATION LOOP
+    # ==========================================
+    for t in range(SIM_STEPS):
+        # Signal Switching Logic
+        if mode == "fixed":
+            if timer >= 20:
+                green_ns = not green_ns
+                timer = 0
+        elif mode == "adaptive_parallel":
+            # Count waiting cars behind the red light on both roads
+            ns_queue = np.sum(ns_road[:INTERSECTION] == 0)
+            ew_queue = np.sum(ew_road[:INTERSECTION] == 0)
+            
+            # Switch green light immediately if the red-light queue is larger (min 5s hold)
+            if timer >= 5:
+                if green_ns and ew_queue > ns_queue:
+                    green_ns = False
+                    timer = 0
+                elif not green_ns and ns_queue > ew_queue:
+                    green_ns = True
+                    timer = 0
+                    
+        # Update BOTH roads in parallel
+        ns_road, wait_ns = parallel_step(ns_road, green_ns)
+        ew_road, wait_ew = parallel_step(ew_road, not green_ns)
+        
+        total_wait_time += (wait_ns + wait_ew)
+        wait_history.append(total_wait_time)
+        timer += 1
+        
+    return total_wait_time, wait_history
+
+# Run both simulations to compare
+fixed_total, fixed_curve = simulate_traffic("fixed")
+smart_total, smart_curve = simulate_traffic("adaptive_parallel")
+reduction = ((fixed_total - smart_total) / fixed_total) * 100
+
+print(f"Total Waiting Time (Fixed Timer):           {fixed_total} car-seconds")
+print(f"Total Waiting Time (Parallel Cellular AI):  {smart_total} car-seconds")
+print(f"Waiting Time Reduced By:                    {reduction:.1f}%")
+
+# ==========================================
+# 4. PLOT WAITING TIME REDUCTION GRAPH
+# ==========================================
+plt.figure(figsize=(8, 5))
+plt.plot(fixed_curve, 'r--', linewidth=2.5, label=f'Standard Fixed Timer ({fixed_total}s wait)')
+plt.plot(smart_curve, 'g-', linewidth=2.5, label=f'Parallel Cellular Adaptive ({smart_total}s wait)')
+
+plt.title(f"Traffic Waiting Time Reduction ({reduction:.1f}% Faster)")
+plt.xlabel("Simulation Time (Seconds)")
+plt.ylabel("Cumulative Car Waiting Time (Seconds)")
+plt.legend()
+plt.grid(True, linestyle=':', alpha=0.7)
+plt.tight_layout()
+plt.show()
